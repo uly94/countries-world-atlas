@@ -62,4 +62,12 @@ Fonti da usare per una versione statistica validata
 - Wikidata: CC0.
 - UNESCO, WWF, IATA e UIC: rispettare le condizioni d'uso e di riutilizzo indicate dai rispettivi titolari.
 
+**Version 2.1**
+
+## Affidabilità dell'aggiornamento Wikidata
+- La fase Wikidata mostra l'avanzamento delle **6 sotto-query** (dati generali, codici e valute, elementi geografici, vette, città, vettori) invece di rimanere genericamente su `1/4`.
+- Ogni richiesta SPARQL ha un timeout di **15 secondi** con `AbortController`: se Wikidata non risponde, la richiesta viene interrotta e l'aggiornamento passa alla sotto-query successiva.
+- Gli errori delle singole sotto-query sono raccolti nel riepilogo finale; i risultati già acquisiti vengono conservati e salvati nel browser anche quando una fase successiva non riesce.
+- Per riprovare, premere di nuovo **Aggiorna tutti i dati**. Il sito non considera più un'attesa di rete illimitata come un aggiornamento in corso.
+
 Data di preparazione: 28 dicembre 2026.
