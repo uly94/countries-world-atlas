@@ -66,8 +66,11 @@ Fonti da usare per una versione statistica validata
 
 ## Affidabilità dell'aggiornamento Wikidata
 - La fase Wikidata mostra l'avanzamento delle **6 sotto-query** (dati generali, codici e valute, elementi geografici, vette, città, vettori) invece di rimanere genericamente su `1/4`.
-- Ogni richiesta SPARQL ha un timeout di **15 secondi** con `AbortController`: se Wikidata non risponde, la richiesta viene interrotta e l'aggiornamento passa alla sotto-query successiva.
+- Ogni richiesta SPARQL ha un timeout del browser di **65 secondi** con `AbortController`, così da lasciare un margine per ricevere risposte vicine al limite del servizio. Wikidata applica comunque un limite server di 60 secondi per query e un tetto di elaborazione per client: una query oltre il limite server può essere terminata prima che scada il timeout del browser.
+- La pagina mostra una barra di avanzamento dei quattro gruppi di fonti, la richiesta Wikidata attiva (numero e nome) e il tempo trascorso rispetto al timeout. La barra animata indica attività, non una percentuale di elaborazione fornita da Wikidata.
 - Gli errori delle singole sotto-query sono raccolti nel riepilogo finale; i risultati già acquisiti vengono conservati e salvati nel browser anche quando una fase successiva non riesce.
+- Il recupero delle religioni usa sia i codici ISO sia il nome dello Stato come chiave di associazione, per tollerare record OWID con codici mancanti o non standard.
+- Il download ONU WPP può essere ripetuto una volta in caso di errore di rete; se il browser blocca la richiesta per CORS o per rete, il sito lo segnala esplicitamente.
 - Per riprovare, premere di nuovo **Aggiorna tutti i dati**. Il sito non considera più un'attesa di rete illimitata come un aggiornamento in corso.
 
 Data di preparazione: 28 dicembre 2026.

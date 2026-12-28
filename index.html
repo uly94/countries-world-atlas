@@ -21,6 +21,22 @@
 .action[aria-disabled="true"]{opacity:.55;pointer-events:none}
 .update-help{font-size:11px;color:#718197;margin-top:3px;max-width:720px}
 .status strong{color:#193a5b}
+
+.update-progress{margin:12px 0 18px;padding:14px 16px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 4px 14px rgba(19,38,59,.04)}
+.progress-head,.progress-query-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.progress-head strong{font-size:13px;color:var(--blue)}.progress-head span,.progress-query-head span{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.progress-track{height:9px;background:#e8eef3;border-radius:20px;overflow:hidden;margin-top:9px}
+.progress-fill{height:100%;width:0;background:linear-gradient(90deg,#2b5b84,#5b8db6);border-radius:20px;transition:width .35s ease}
+.query-progress{margin-top:13px;padding-top:12px;border-top:1px solid #edf0f3}
+.progress-query-head strong{font-size:12px;color:#30465d}
+.query-track{height:7px;margin-top:8px;position:relative}
+.query-progress-fill{height:100%;width:28%;border-radius:20px;background:linear-gradient(90deg,#2b5b84,#85a9c7);}
+.query-progress-fill.running{animation:queryIndeterminate 1.35s ease-in-out infinite alternate}
+.query-progress-fill.done{width:100%;background:#3d8b67;animation:none}
+.query-progress-fill.failed{width:100%;background:#c66b55;animation:none}
+.progress-foot{font-size:11px;color:var(--muted);margin-top:7px}
+@keyframes queryIndeterminate{from{transform:translateX(0);width:22%}to{transform:translateX(250%);width:30%}}
+
 </style>
 </head>
 <body>
@@ -37,7 +53,16 @@
       <a class="action primary" href="#" id="syncLink" title="Avanzamento dettagliato e timeout automatico delle query Wikidata">↻ Aggiorna tutti i dati</a>
     </div>
   </div>
-  <div class="update-help">Il CSV incluso è una base iniziale: città, età media, rilievi, fiumi, laghi, religioni, lingue e vettori possono risultare vuoti finché non esegui l’aggiornamento online. Il pulsante interroga Wikidata, ONU WPP 2024, Pew/Our World in Data e l’archivio storico CIA; i risultati vengono conservati nel browser e inclusi nel CSV esportato. La fase Wikidata mostra l’avanzamento delle singole richieste e interrompe automaticamente ogni query dopo 18 secondi; i dati già recuperati vengono conservati anche se una richiesta successiva fallisce.</div>
+  <div class="update-help">Il CSV incluso è una base iniziale: città, età media, rilievi, fiumi, laghi, religioni, lingue e vettori possono risultare vuoti finché non esegui l’aggiornamento online. Il pulsante interroga Wikidata, ONU WPP 2024, Pew/Our World in Data e l’archivio storico CIA; i risultati vengono conservati nel browser e inclusi nel CSV esportato. La fase Wikidata usa un timeout del browser di 65 secondi; il server può comunque interrompere le query oltre il proprio limite di 60 secondi. La barra mostra i gruppi elaborati, la richiesta attiva e il tempo trascorso (Wikidata non fornisce una percentuale reale di esecuzione). I dati già recuperati vengono conservati anche se una richiesta successiva fallisce.</div>
+  <section class="update-progress" id="updateProgress" hidden aria-live="polite" aria-label="Avanzamento aggiornamento dati">
+    <div class="progress-head"><strong id="progressLabel">Aggiornamento non avviato</strong><span id="progressCount">0/4 gruppi</span></div>
+    <div class="progress-track" role="progressbar" aria-label="Gruppi di fonti elaborati" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0" id="overallProgress"><div class="progress-fill" id="progressFill"></div></div>
+    <div class="query-progress" id="queryProgressBox" hidden>
+      <div class="progress-query-head"><strong id="queryLabel">Wikidata · in attesa</strong><span id="queryElapsed">0 s / timeout 65 s</span></div>
+      <div class="progress-track" role="progressbar" aria-label="Richiesta Wikidata in corso"><div class="query-progress-fill" id="queryProgressFill"></div></div>
+      <div class="progress-foot" id="queryFootnote">La barra animata indica che la richiesta è attiva. Wikidata non pubblica una percentuale di esecuzione della singola query.</div>
+    </div>
+  </section>
   <nav class="continents" aria-label="Seleziona continente">
     <button class="continent" data-continent="Africa"><span class="ico">🌍</span>Africa</button>
     <button class="continent" data-continent="America"><span class="ico">🌎</span>America</button>
@@ -159,7 +184,47 @@ document.querySelectorAll('.continent').forEach(b=>b.addEventListener('click',()
 search.addEventListener('input',render);
 function allIsoValues(){return countries.map(c=>'"'+c.iso2+'"').join(' ');}
 function sparqlUrl(endpoint,query){return endpoint+'?query='+encodeURIComponent(query)+'&format=json';}
-const WIKIDATA_QUERY_TIMEOUT_MS = 15000;
+const WIKIDATA_QUERY_TIMEOUT_MS = 65000;
+const UPDATE_GROUPS_TOTAL = 4;
+const updateProgressEl = document.getElementById('updateProgress');
+const progressLabelEl = document.getElementById('progressLabel');
+const progressCountEl = document.getElementById('progressCount');
+const progressFillEl = document.getElementById('progressFill');
+const overallProgressEl = document.getElementById('overallProgress');
+const queryProgressBox = document.getElementById('queryProgressBox');
+const queryLabelEl = document.getElementById('queryLabel');
+const queryElapsedEl = document.getElementById('queryElapsed');
+const queryProgressFillEl = document.getElementById('queryProgressFill');
+const queryFootnoteEl = document.getElementById('queryFootnote');
+let queryProgressTimer = null;
+let queryProgressStartedAt = 0;
+function setGroupProgress(done,total,label){
+ updateProgressEl.hidden=false;
+ progressLabelEl.textContent=label;
+ progressCountEl.textContent=`${done}/${total} gruppi elaborati`;
+ progressFillEl.style.width=`${Math.max(0,Math.min(100,done/total*100))}%`;
+ overallProgressEl.setAttribute('aria-valuenow',String(done));
+}
+function startQueryProgress(index,total,label){
+ queryProgressBox.hidden=false;
+ queryLabelEl.textContent=`Wikidata · richiesta ${index}/${total}: ${label}`;
+ queryFootnoteEl.textContent='Richiesta inviata. La barra animata indica attività, non una percentuale di calcolo comunicata da Wikidata.';
+ queryProgressFillEl.className='query-progress-fill running';
+ queryProgressStartedAt=Date.now();
+ if(queryProgressTimer)clearInterval(queryProgressTimer);
+ const updateElapsed=()=>{
+  const seconds=Math.floor((Date.now()-queryProgressStartedAt)/1000);
+  queryElapsedEl.textContent=`${seconds} s trascorsi / massimo ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} s`;
+ };
+ updateElapsed();
+ queryProgressTimer=setInterval(updateElapsed,500);
+}
+function finishQueryProgress(success,detail){
+ if(queryProgressTimer){clearInterval(queryProgressTimer);queryProgressTimer=null;}
+ queryProgressFillEl.className=`query-progress-fill ${success?'done':'failed'}`;
+ queryElapsedEl.textContent=`${Math.floor((Date.now()-queryProgressStartedAt)/1000)} s · ${success?'completata':'non riuscita'}`;
+ queryFootnoteEl.textContent=detail|| (success?'Risposta ricevuta e dati elaborati.':'La richiesta è terminata senza risultati; le altre fasi continueranno.');
+}
 async function queryWikidata(query){
  const controller=new AbortController();
  const timeoutId=setTimeout(()=>controller.abort(),WIKIDATA_QUERY_TIMEOUT_MS);
@@ -179,7 +244,7 @@ async function queryWikidata(query){
   if(!payload.results||!Array.isArray(payload.results.bindings))throw new Error('Risposta SPARQL non valida');
   return payload.results.bindings;
  }catch(error){
-  if(error?.name==='AbortError')throw new Error(`timeout dopo ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} secondi; richiesta interrotta per non bloccare l’aggiornamento`);
+  if(error?.name==='AbortError')throw new Error(`timeout del browser dopo ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} secondi; Wikidata può comunque interrompere la query al proprio limite server di 60 secondi`);
   if(error instanceof TypeError)throw new Error('connessione a Wikidata non riuscita (rete, CORS o endpoint non disponibile)');
   throw error;
  }finally{clearTimeout(timeoutId);}
@@ -217,16 +282,19 @@ async function updateWikidata(){
  ];
  async function runPhase(index,query,consume){
   status.textContent=`Wikidata ${index+1}/${phases.length} · ${phases[index]}…`;
-  // Consente al browser di aggiornare il testo prima di iniziare la richiesta di rete.
-  await new Promise(resolve=>setTimeout(resolve,0));
+  startQueryProgress(index+1,phases.length,phases[index]);
+  // Consente al browser di aggiornare barra e timer prima della richiesta di rete.
+  await new Promise(resolve=>setTimeout(resolve,30));
   try{
    const rows=await queryWikidata(query);
    consume(rows);
    querySummaries.push(`${phases[index]}: ${rows.length} record`);
+   finishQueryProgress(true,`Completata · ${rows.length.toLocaleString('it-IT')} record ricevuti.`);
    return true;
   }catch(error){
    failures.push(`${phases[index]}: ${error.message}`);
    querySummaries.push(`${phases[index]}: non disponibile`);
+   finishQueryProgress(false,`Errore: ${error.message}`);
    return false;
   }
  }
@@ -307,15 +375,86 @@ async function updateWikidata(){
  const details=failures.length?` · problemi: ${failures.join(' | ')}`:'';
  return `${successful}/${phases.length} richieste Wikidata riuscite; ${updatedCountries.size} Stati con almeno un dato aggiornato${details}`;
 }
+async function fetchWithRetry(url,{timeoutMs=120000,retries=1,label='download'}={}){
+ let lastError=null;
+ for(let attempt=0;attempt<=retries;attempt++){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+   const response=await fetch(url,{cache:'no-store',signal:controller.signal});
+   clearTimeout(timer);
+   return response;
+  }catch(error){
+   clearTimeout(timer);lastError=error;
+   const isNetwork=error instanceof TypeError;
+   if(attempt<retries&&isNetwork){
+    status.textContent=`${label}: connessione non riuscita, nuovo tentativo ${attempt+2}/${retries+1}…`;
+    await new Promise(resolve=>setTimeout(resolve,1800));
+    continue;
+   }
+   if(error?.name==='AbortError')throw new Error(`${label}: timeout dopo ${Math.round(timeoutMs/1000)} secondi`);
+   if(isNetwork)throw new Error(`${label}: NetworkError. Il browser non riesce a leggere la risposta (possibile problema di rete, CORS o blocco del server); riprova o usa un endpoint/proxy compatibile.`);
+   throw error;
+  }
+ }
+ throw lastError||new Error(`${label}: richiesta non riuscita`);
+}
 async function updateReligion(){
- const r=await fetch(OWID_RELIGION_URL,{cache:'no-store'});if(!r.ok)throw new Error('OWID HTTP '+r.status);const rows=parseCsv(await r.text());if(rows.length<2)throw new Error('CSV OWID vuoto');const headers=rows[0].map(x=>x.trim());const ix={entity:headers.indexOf('Entity'),code:headers.indexOf('Code'),year:headers.indexOf('Year')};
+ const r=await fetchWithRetry(OWID_RELIGION_URL,{timeoutMs:90000,retries:1,label:'Pew / Our World in Data'});
+ if(!r.ok)throw new Error('OWID HTTP '+r.status);
+ const rows=parseCsv(await r.text());if(rows.length<2)throw new Error('CSV OWID vuoto');
+ const headers=rows[0].map(x=>x.trim());
+ const hnorm=s=>String(s||'').trim().toLowerCase();
+ const ix={entity:headers.findIndex(h=>hnorm(h)==='entity'),code:headers.findIndex(h=>hnorm(h)==='code'),year:headers.findIndex(h=>hnorm(h)==='year')};
+ if(ix.entity<0||ix.year<0)throw new Error('Colonne Entity/Year non trovate nel CSV OWID');
  const religionCols=headers.map((h,i)=>({h,i})).filter(x=>/share__religion_|share of the population -/i.test(x.h) && !/unaffiliated|no religion|non-religious/i.test(x.h));
- if(!religionCols.length)throw new Error('Formato colonne religiose OWID non riconosciuto');const itNames={christians:'Cristiani',muslims:'Musulmani',hindus:'Induisti',buddhists:'Buddisti',jews:'Ebrei',other_religions:'Altre religioni',unaffiliated:'Non affiliati a una religione'};
- let changed=0;for(const row of rows.slice(1)){if(String(row[ix.year])!=='2020')continue;const code=String(row[ix.code]||'').toUpperCase();const c=countries.find(x=>x.iso3===code);if(!c)continue;const vals=[];for(const col of religionCols){const raw=String(row[col.i]??'').trim();if(!raw)continue;const v=Number(raw);if(!Number.isFinite(v))continue;let key=col.h.toLowerCase().replace(/^share__religion_/,'').replace(/^share of the population - /,'').replace(/[^a-z_]/g,'_').replace(/_+/g,'_').replace(/^_|_$/g,'');const name=itNames[key]||key.replace(/_/g,' ');if(name)vals.push({name,v});}vals.sort((a,b)=>b.v-a.v);c.religions_3_with_percentages=vals.slice(0,3).map(x=>`${x.name} (${x.v.toLocaleString('it-IT',{maximumFractionDigits:1})}%)`).join('; ');c.religions_source='Pew Research Center 2025 / Our World in Data · 2020';if(vals.length)changed++;}if(!changed)throw new Error('Nessuna corrispondenza ISO-3 nei dati Pew/OWID');return changed;
+ if(!religionCols.length)throw new Error('Formato colonne religiose OWID non riconosciuto');
+ const itNames={christians:'Cristiani',muslims:'Musulmani',hindus:'Induisti',buddhists:'Buddisti',jews:'Ebrei',other_religions:'Altre religioni'};
+ const normalizeName=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/&/g,'and').replace(/[^a-z0-9]/g,'');
+ const aliases={unitedstatesofamerica:'unitedstates',unitedkingdomofgreatbritainandnorthernireland:'unitedkingdom',russianfederation:'russia',iranislamicrepublicof:'iran',syrianarabrepublic:'syria',boliviaplurinationalstateof:'bolivia',venezuelabolivarianrepublicof:'venezuela',republicofkorea:'southkorea',korearepublicof:'southkorea',democraticpeoplesrepublicofkorea:'northkorea',laopeoplesdemocraticrepublic:'laos',bruneidarussalam:'brunei',czechrepublic:'czechia',swaziland:'eswatini',macedonia:'northmacedonia',thebahamas:'bahamas',thegambia:'gambia',cotedivoire:'ivorycoast',caboverde:'capeverde',moldovarepublicof:'moldova',unitedrepublicoftanzania:'tanzania',holysee:'vaticancity',westbankandgazastrip:'palestine',antiguaandbarbuda:'antiguaebarbuda'};
+ const byName=new Map();const byCode=new Map();
+ for(const c of countries){
+  for(const name of [c.name,c.name_en])if(name)byName.set(normalizeName(name),c);
+  if(c.iso2)byCode.set(String(c.iso2).toUpperCase(),c);
+  if(c.iso3)byCode.set(String(c.iso3).toUpperCase(),c);
+ }
+ const resolveCountry=(entity,code)=>{
+  let key=String(code||'').trim().toUpperCase().replace(/^OWID[_-]/,'');
+  let country=key?byCode.get(key):null;
+  if(country)return country;
+  let nameKey=normalizeName(entity);
+  country=byName.get(nameKey)||byName.get(aliases[nameKey]||'');
+  if(country)return country;
+  const alias=aliases[nameKey];return alias?byName.get(alias):null;
+ };
+ const yearValues=rows.slice(1).map(row=>Number(row[ix.year])).filter(Number.isFinite);
+ if(!yearValues.length)throw new Error('Nessun anno valido nel dataset OWID');
+ const targetYear=yearValues.includes(2020)?2020:Math.max(...yearValues);
+ let matchedRows=0,changed=0,codeMatches=0,nameMatches=0;
+ for(const row of rows.slice(1)){
+  if(Number(row[ix.year])!==targetYear)continue;
+  const c=resolveCountry(row[ix.entity],ix.code>=0?row[ix.code]:'');if(!c)continue;
+  matchedRows++;
+  const rawCode=String(ix.code>=0?row[ix.code]||'':'').trim().toUpperCase().replace(/^OWID[_-]/,'');
+  if(rawCode&&(rawCode===c.iso2||rawCode===c.iso3))codeMatches++;else nameMatches++;
+  const vals=[];
+  for(const col of religionCols){
+   const raw=String(row[col.i]??'').trim();if(!raw)continue;
+   const v=Number(raw.replace('%','').replace(',','.'));if(!Number.isFinite(v))continue;
+   let key=col.h.toLowerCase().replace(/^share__religion_/,'').replace(/^share of the population - /,'').replace(/[^a-z_]/g,'_').replace(/_+/g,'_').replace(/^_|_$/g,'');
+   const name=itNames[key]||key.replace(/_/g,' ');if(name)vals.push({name,v});
+  }
+  vals.sort((a,b)=>b.v-a.v);
+  if(!vals.length)continue;
+  c.religions_3_with_percentages=vals.slice(0,3).map(x=>`${x.name} (${x.v.toLocaleString('it-IT',{maximumFractionDigits:1})}%)`).join('; ');
+  c.religions_source=`Pew Research Center 2025 / Our World in Data · ${targetYear}`;changed++;
+ }
+ if(!changed)throw new Error(`Nessun dato religioso associato agli Stati (anno ${targetYear}; righe riconosciute: ${matchedRows}; corrispondenze ISO: ${codeMatches}; per nome: ${nameMatches})`);
+ return `${changed} Stati aggiornati · anno ${targetYear} · ISO ${codeMatches}, nome ${nameMatches}`;
 }
 async function updateMeanAge(){
  if(!('DecompressionStream' in window))throw new Error('Il browser non supporta la decompressione GZip richiesta dal file ONU');
- const r=await fetch(WPP_SINGLE_AGE_URL,{cache:'no-store'});if(!r.ok)throw new Error('ONU WPP HTTP '+r.status);
+ const r=await fetchWithRetry(WPP_SINGLE_AGE_URL,{timeoutMs:120000,retries:1,label:'ONU WPP 2024'});if(!r.ok)throw new Error('ONU WPP HTTP '+r.status);
  const stream=r.body.pipeThrough(new DecompressionStream('gzip'));const textData=await new Response(stream).text();const rows=parseCsv(textData);if(rows.length<2)throw new Error('File ONU vuoto');
  const headers=rows[0].map(x=>x.trim().replace(/^\uFEFF/,''));function idx(candidates){return headers.findIndex(h=>candidates.includes(h.toLowerCase()));}
  const isoIx=idx(['iso3_code','iso3']);const yearIx=idx(['time','year']);const ageIx=idx(['agegrpstart','age']);const maleIx=idx(['popmale']);const femaleIx=idx(['popfemale']);const totalIx=idx(['poptotal']);
@@ -372,6 +511,7 @@ async function updateLanguages(){
 }
 async function updateFromSources(){
  if(syncLink.dataset.running==='1')return;syncLink.dataset.running='1';syncLink.textContent='Aggiornamento…';syncLink.setAttribute('aria-disabled','true');let completed=0;const failures=[];
+ updateProgressEl.hidden=false;queryProgressBox.hidden=true;setGroupProgress(0,UPDATE_GROUPS_TOTAL,'Preparazione aggiornamento fonti…');
  try{
   const steps=[
    ['Wikidata: capitali, governi, fusi, valute, rilievi, fiumi, laghi, città, vettori',updateWikidata],
@@ -379,10 +519,20 @@ async function updateFromSources(){
    ['ONU WPP 2024: età media calcolata su età singola',updateMeanAge],
    ['CIA archivio: lingue e percentuali',updateLanguages]
   ];
-  const summaries=[];for(let i=0;i<steps.length;i++){const [label,fn]=steps[i];status.textContent=`${i+1}/${steps.length} · ${label}…`;try{const result=await fn();if(typeof result==='number'&&result===0)throw new Error('nessun record con corrispondenza valida');completed++;summaries.push(label+(typeof result==='number'?` (${result} Stati/record)`:result?` (${result})`:''));if(typeof result==='string'&&result.includes(' · problemi:'))failures.push(label+': una o più sotto-query Wikidata non sono riuscite');}catch(e){failures.push(label+': '+e.message);}}
+  const summaries=[];for(let i=0;i<steps.length;i++){
+   const [label,fn]=steps[i];status.textContent=`${i+1}/${steps.length} · ${label}…`;
+   setGroupProgress(i,steps.length,`Fonte ${i+1}/${steps.length}: ${label}`);
+   try{
+    const result=await fn();
+    if(typeof result==='number'&&result===0)throw new Error('nessun record con corrispondenza valida');
+    completed++;summaries.push(label+(typeof result==='number'?` (${result} Stati/record)`:result?` (${result})`:''));
+    if(typeof result==='string'&&result.includes(' · problemi:'))failures.push(label+': una o più sotto-query Wikidata non sono riuscite');
+   }catch(e){failures.push(label+': '+e.message);}
+   setGroupProgress(i+1,steps.length,`Fonte ${i+1}/${steps.length} elaborata: ${label}`);
+  }
   const stamp=new Date().toISOString();for(const c of countries){c.data_updated_at=stamp;if(c.geography_source)c.geography_updated_at=stamp;}
   persistData();render();
-  if(failures.length)status.textContent=`Aggiornamento parziale: ${completed}/${steps.length} gruppi. ${summaries.join(' · ')}. Errori: ${failures.join(' · ')}`;
+  if(failures.length)status.textContent=`Aggiornamento parziale: ${completed}/${steps.length} gruppi riusciti (${steps.length}/${steps.length} tentati). ${summaries.join(' · ')}. Errori: ${failures.join(' · ')}`;
   else status.textContent=`Aggiornamento completato: ${completed}/${steps.length} gruppi. ${summaries.join(' · ')}. ${new Date().toLocaleString('it-IT')}. Esporta il CSV per salvare i dati.`;
  }finally{syncLink.dataset.running='0';syncLink.textContent='↻ Aggiorna tutti i dati';syncLink.removeAttribute('aria-disabled');}
 }
