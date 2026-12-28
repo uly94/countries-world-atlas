@@ -1,37 +1,61 @@
 # countries-world-atlas
 An interactive world atlas featuring 195 countries across six continents, with key geographic, demographic, political, economic, and cultural data. Includes country flags, location maps, searchable tables, and CSV export.
 
-ATLANTE DEGLI STATI DEL MONDO
+**ATLANTE DEGLI STATI DEL MONDO**
 
-Contenuto
-- index.html: sito statico da aprire con un browser moderno. Non richiede installazione.
-- paesi_mondo.csv: dataset semicolon-separated, UTF-8 con BOM, 195 Stati.
+# Atlante degli Stati del mondo
 
-Uso
-Aprire index.html. Selezionare uno dei sei continenti. Il pulsante “Aggiorna da Wikidata” tenta una richiesta online e aggiorna alcuni campi disponibili; richiede una connessione Internet e che il browser consenta la richiesta al servizio Wikidata. “Esporta dati correnti” scarica un CSV con le modifiche in memoria.
+Sito HTML statico e dataset CSV sui 195 Stati del perimetro adottato (193 membri ONU + Santa Sede + Stato di Palestina).
 
-Perimetro geografico
-193 Stati membri ONU + Santa Sede e Stato di Palestina. Modello a sei continenti: America è trattata come continente unico; l’Antartide è selezionabile ma non contiene Stati sovrani. La Russia è classificata in Europa; Turchia, Cipro, Caucaso e Kazakistan in Asia.
+## Correzione aggiornamento fonti (28 dicembre 2026)
+- Le query geografiche più pesanti di Wikidata (montagne/fiumi/laghi, città, vettori aerei e ferroviari) vengono divise in blocchi da 15 Stati.
+- Se un blocco risponde con HTTP 500/502/503/504 o timeout, il sito lo divide automaticamente in due sotto-blocchi, ripetendo fino al singolo Stato. I risultati dei blocchi già riusciti vengono conservati.
+- Le richieste sono serializzate con almeno 1,1 secondi di intervallo per limitare il carico sull'endpoint.
+- Il timeout del browser è stato ridotto a 50 secondi: è inferiore al limite server documentato di 60 secondi per query. Allungare il timeout client oltre 60 secondi non aiuta perché il server chiude prima la richiesta.
+- L'endpoint predefinito è il nuovo Wikidata Query Service v2 (`query-next.wikidata.org`), con fallback al v1 per errori di compatibilità/endpoint; il v1 rimane disponibile durante la migrazione fino a giugno 2027, ma può subire degrado da febbraio 2027.
+- La barra mostra il numero di Stati elaborati nella fase Wikidata e il blocco corrente. Non mostra una percentuale di calcolo interna, perché WDQS non la espone.
+- Per l’età media, il sito cerca prima `data/wpp_mean_age_2026.json`, generato dal workflow GitHub incluso. Il workflow scarica il file ufficiale ONU lato server, calcola la media ponderata per età singola e pubblica un JSON leggero sul repository: questo evita il download da 67 MB nel browser e il relativo problema CORS. Se il JSON non è ancora presente, il sito prova comunque il download diretto ONU fino a tre volte; un eventuale `NetworkError` resta distinto dai problemi Wikidata.
 
-Campi aggiornati da Wikidata, se documentati
-- capitale e coordinate del capoluogo; superficie se mancante; forma/sistema di governo; popolazione (P1082).
-- fusi orari, valute, lingue ufficiali, prefissi telefonici e domini internet.
-- montagne/cime, fiumi, laghi e città ordinate per popolazione.
+## Campi e metodo
+- Le **8 città principali comprendono la capitale** (come prima voce).
+- La colonna è **Età media (anni)**. Il dato aggiornato viene calcolato come media ponderata della popolazione per età singola da ONU WPP 2024, utilizzando la proiezione al 1° luglio 2026.
+- Il fuso orario viene normalizzato in `UTC±HH:MM`.
+- La valuta è espressa in italiano e viene ridotta alla valuta corrente principale, quando identificabile.
+- I tre punti più elevati riportano l'altitudine in metri quando disponibile.
+- Lingue principali e lingue ufficiali sono unificate; vengono mostrate percentuali solo se documentate.
+- ISO alpha-2 e alpha-3 sono uniti nello stesso campo (`XX, XXX`); la colonna ISO numerica è rimossa.
+- La categoria religiosa “non affiliati” è esclusa perché non rappresenta una religione.
 
-Fonti e limiti
-- Wikidata è una base di conoscenza collaborativa: copertura e qualità variano tra Paesi. I dati mancanti restano vuoti e le città possono riferirsi a confini/anni diversi.
-- Per dati demografici comparabili usare ONU World Population Prospects 2024 (popolazione nazionale) e World Urbanization Prospects 2025 (città/agglomerazioni). Il CSV iniziale conserva la popolazione del dataset di base, esplicitamente marcata come storica; il pulsante può sostituirla con il valore Wikidata P1082 quando presente.
-- La CIA ha cessato la pubblicazione del World Factbook nel 2026; il collegamento è mantenuto solo come riferimento storico.
+## Fonti e metodo
+- **Wikidata Query Service**: dati strutturati di capitali, coordinate, città e popolazioni, montagne/vette, fiumi, laghi, governo, fusi, valute, lingue, prefissi, domini e operatori nazionali identificabili. La copertura varia in base alla completezza delle schede.
+- **ONU, World Population Prospects 2024**: popolazione per età singola. La media aritmetica ponderata è calcolata per il 2026 (proiezione della variante media), non è un'età mediana né una misura censuaria osservata.
+- **Pew Research Center / Our World in Data**: quote delle principali affiliazioni religiose, ultimo anno comparabile 2020.
+- **CIA World Factbook**: archivio mirror per percentuali linguistiche; dati storici, non aggiornati dopo la chiusura del Factbook ufficiale nel febbraio 2026.
+- **ONU, World Urbanization Prospects 2025**: riferimento internazionale per confronti urbani; la tabella recupera città e popolazioni da Wikidata, quindi anni e confini possono differire.
+- **UNESCO/WHYMAP** e **WWF Global Lakes and Wetlands Database**: repertori globali di riferimento per i sistemi fluviali e lacustri.
+- **IATA** e **UIC**: directory di settore; l'adesione non prova automaticamente lo status di vettore di bandiera o operatore nazionale.
 
-Nota
-Il pulsante aggiorna i dati nel browser e consente di esportare un CSV aggiornato. Non può modificare da solo i file già pubblicati sul repository GitHub: dopo l'esportazione, sostituisci manualmente il CSV nel repository per pubblicare la nuova versione.
+## Aggiornamento
+1. Pubblicare `index.html` su GitHub Pages e aggiungere al repository anche le cartelle `.github/workflows/` e `scripts/` incluse nel pacchetto.
+2. In **Settings → Pages**, imposta una volta la sorgente di pubblicazione su **GitHub Actions**.
+3. In GitHub aprire **Actions → Update UN WPP mean-age data → Run workflow** ed eseguire il workflow una prima volta. Il job scarica l’archivio ufficiale ONU lato server, crea `data/wpp_mean_age_2026.json`, lo committa nel repository e pubblica il sito aggiornato. È pianificato anche un controllo mensile.
+4. Attendere il completamento del workflow e aprire il sito aggiornato. Da quel momento il browser legge il JSON locale per l’età media, senza scaricare il file compresso da 67 MB.
+5. Aprire il sito e premere **Aggiorna tutti i dati**. Il browser deve raggiungere Wikidata, Our World in Data e il mirror CIA; l’età media viene letta dal JSON locale.
+6. Controllare il riepilogo: i problemi Wikidata sono indicati per blocco di Stati; eventuali errori Pew/OWID o CIA restano separati. Premere **Scarica CSV corrente** e sostituire il CSV nel repository con quello esportato.
 
-Fonti da usare per una versione statistica validata
-- ONU, World Population Prospects 2024: https://population.un.org/wpp/
-- ONU, World Urbanization Prospects 2025: https://population.un.org/wup/
-- Wikidata SPARQL/API: https://www.wikidata.org/wiki/Wikidata:Data_access
-- CIA World Factbook: https://www.cia.gov/the-world-factbook/ (pubblicazione terminata nel 2026; usare solo come archivio storico). Notizia AP: https://apnews.com/article/fbec61ce16c4b3db59db9cefce0da043
+Le celle che restano vuote dopo un aggiornamento indicano che il dato non è stato trovato, non è comparabile o non è pubblicato dalla fonte interrogata: non indicano che il fenomeno non esista. Non vengono stimate percentuali religiose o linguistiche a partire dalle sole lingue ufficiali.
 
+## File aggiuntivi per GitHub Actions
+- `.github/workflows/update-wpp-mean-age.yml`: workflow manuale e mensile.
+- `scripts/update_wpp_mean_age.py`: scarica il CSV WPP 2024 ufficiale lato server e calcola la media ponderata per età singola per ISO-3.
+- `data/wpp_mean_age_2026.json`: generato automaticamente dal workflow dopo la prima esecuzione; non è incluso perché deve essere prodotto direttamente dai dati ONU aggiornati.
+
+## Licenze e attribuzione
+- ONU WPP 2024: United Nations, DESA, Population Division; licenza CC BY 3.0 IGO.
+- Our World in Data: attribuire Pew Research Center per i dati originali.
+- CIA Factbook: `factbook.json` è un archivio mirror di terzi e non è affiliato alla CIA.
+- Wikidata: CC0.
+- UNESCO, WWF, IATA e UIC: rispettare le condizioni d'uso dei rispettivi titolari.
 
 **Versione 2.0**
 

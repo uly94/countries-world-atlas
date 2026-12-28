@@ -34,6 +34,9 @@
 .query-progress-fill.running{animation:queryIndeterminate 1.35s ease-in-out infinite alternate}
 .query-progress-fill.done{width:100%;background:#3d8b67;animation:none}
 .query-progress-fill.failed{width:100%;background:#c66b55;animation:none}
+.query-progress-fill.determinate{width:0;background:linear-gradient(90deg,#2b5b84,#6f9fc4);animation:none;transform:none;transition:width .25s ease}
+.query-progress-fill.determinate.failed{background:#c66b55}
+.query-progress-fill.determinate.complete{background:#3d8b67}
 .progress-foot{font-size:11px;color:var(--muted);margin-top:7px}
 @keyframes queryIndeterminate{from{transform:translateX(0);width:22%}to{transform:translateX(250%);width:30%}}
 
@@ -53,13 +56,13 @@
       <a class="action primary" href="#" id="syncLink" title="Avanzamento dettagliato e timeout automatico delle query Wikidata">↻ Aggiorna tutti i dati</a>
     </div>
   </div>
-  <div class="update-help">Il CSV incluso è una base iniziale: città, età media, rilievi, fiumi, laghi, religioni, lingue e vettori possono risultare vuoti finché non esegui l’aggiornamento online. Il pulsante interroga Wikidata, ONU WPP 2024, Pew/Our World in Data e l’archivio storico CIA; i risultati vengono conservati nel browser e inclusi nel CSV esportato. La fase Wikidata usa un timeout del browser di 65 secondi; il server può comunque interrompere le query oltre il proprio limite di 60 secondi. La barra mostra i gruppi elaborati, la richiesta attiva e il tempo trascorso (Wikidata non fornisce una percentuale reale di esecuzione). I dati già recuperati vengono conservati anche se una richiesta successiva fallisce.</div>
+  <div class="update-help">Il CSV incluso è una base iniziale: città, età media, rilievi, fiumi, laghi, religioni, lingue e vettori possono risultare vuoti finché non esegui l’aggiornamento online. Il pulsante interroga Wikidata, ONU WPP 2024, Pew/Our World in Data e l’archivio storico CIA; per l’età media preferisce il JSON WPP compatto generato dal workflow GitHub incluso nel pacchetto, evitando il download di 67 MB dal browser; i risultati vengono conservati nel browser e inclusi nel CSV esportato. La fase Wikidata usa l’endpoint v2 e suddivide le interrogazioni più pesanti in gruppi di 15 Stati; se un gruppo restituisce HTTP 500 o va in timeout, viene diviso automaticamente in gruppi più piccoli. Ogni richiesta ha un timeout client di 50 secondi, inferiore al limite server documentato di 60 secondi. La barra mostra gli Stati completati e il blocco attivo (non una percentuale interna di calcolo comunicata da Wikidata). I dati già recuperati vengono conservati anche se una richiesta successiva fallisce.</div>
   <section class="update-progress" id="updateProgress" hidden aria-live="polite" aria-label="Avanzamento aggiornamento dati">
     <div class="progress-head"><strong id="progressLabel">Aggiornamento non avviato</strong><span id="progressCount">0/4 gruppi</span></div>
     <div class="progress-track" role="progressbar" aria-label="Gruppi di fonti elaborati" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0" id="overallProgress"><div class="progress-fill" id="progressFill"></div></div>
     <div class="query-progress" id="queryProgressBox" hidden>
-      <div class="progress-query-head"><strong id="queryLabel">Wikidata · in attesa</strong><span id="queryElapsed">0 s / timeout 65 s</span></div>
-      <div class="progress-track" role="progressbar" aria-label="Richiesta Wikidata in corso"><div class="query-progress-fill" id="queryProgressFill"></div></div>
+      <div class="progress-query-head"><strong id="queryLabel">Wikidata · in attesa</strong><span id="queryElapsed">0 s / timeout 50 s</span></div>
+      <div class="progress-track" id="queryProgressTrack" role="progressbar" aria-label="Stati completati nella fase Wikidata" aria-valuemin="0" aria-valuemax="195" aria-valuenow="0"><div class="query-progress-fill" id="queryProgressFill"></div></div>
       <div class="progress-foot" id="queryFootnote">La barra animata indica che la richiesta è attiva. Wikidata non pubblica una percentuale di esecuzione della singola query.</div>
     </div>
   </section>
@@ -184,7 +187,12 @@ document.querySelectorAll('.continent').forEach(b=>b.addEventListener('click',()
 search.addEventListener('input',render);
 function allIsoValues(){return countries.map(c=>'"'+c.iso2+'"').join(' ');}
 function sparqlUrl(endpoint,query){return endpoint+'?query='+encodeURIComponent(query)+'&format=json';}
-const WIKIDATA_QUERY_TIMEOUT_MS = 65000;
+const WIKIDATA_QUERY_TIMEOUT_MS = 50000;
+const WIKIDATA_CHUNK_SIZE = 15;
+const WIKIDATA_REQUEST_GAP_MS = 1100;
+const WIKIDATA_V2_ENDPOINT = 'https://query-next.wikidata.org/sparql';
+const WIKIDATA_V1_ENDPOINT = 'https://query.wikidata.org/sparql';
+let lastWikidataRequestAt = 0;
 const UPDATE_GROUPS_TOTAL = 4;
 const updateProgressEl = document.getElementById('updateProgress');
 const progressLabelEl = document.getElementById('progressLabel');
@@ -214,7 +222,7 @@ function startQueryProgress(index,total,label){
  if(queryProgressTimer)clearInterval(queryProgressTimer);
  const updateElapsed=()=>{
   const seconds=Math.floor((Date.now()-queryProgressStartedAt)/1000);
-  queryElapsedEl.textContent=`${seconds} s trascorsi / massimo ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} s`;
+  queryElapsedEl.textContent=`${seconds} s trascorsi / timeout ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} s`;
  };
  updateElapsed();
  queryProgressTimer=setInterval(updateElapsed,500);
@@ -225,29 +233,82 @@ function finishQueryProgress(success,detail){
  queryElapsedEl.textContent=`${Math.floor((Date.now()-queryProgressStartedAt)/1000)} s · ${success?'completata':'non riuscita'}`;
  queryFootnoteEl.textContent=detail|| (success?'Risposta ricevuta e dati elaborati.':'La richiesta è terminata senza risultati; le altre fasi continueranno.');
 }
+function startChunkQueryProgress(completed,total,label){
+ queryProgressBox.hidden=false;
+ queryLabelEl.textContent=`Wikidata · ${label}`;
+ queryFootnoteEl.textContent=`Stati completati nella fase: ${completed}/${total}. La barra avanza quando termina un blocco; la singola query non espone una percentuale di esecuzione.`;
+ queryProgressFillEl.className='query-progress-fill determinate';
+ queryProgressFillEl.style.width=`${Math.max(0,Math.min(100,completed/total*100))}%`;
+ const track=document.getElementById('queryProgressTrack');
+ if(track){track.setAttribute('aria-valuemax',String(total));track.setAttribute('aria-valuenow',String(completed));}
+ queryProgressStartedAt=Date.now();
+ if(queryProgressTimer)clearInterval(queryProgressTimer);
+ const updateElapsed=()=>{queryElapsedEl.textContent=`${Math.floor((Date.now()-queryProgressStartedAt)/1000)} s · ${completed}/${total} Stati completati`;};
+ updateElapsed();queryProgressTimer=setInterval(updateElapsed,500);
+}
+function finishChunkQueryProgress(completed,total,success,detail){
+ if(queryProgressTimer){clearInterval(queryProgressTimer);queryProgressTimer=null;}
+ queryProgressFillEl.className=`query-progress-fill determinate ${success?'complete':'failed'}`;
+ queryProgressFillEl.style.width=`${Math.max(0,Math.min(100,completed/total*100))}%`;
+ const track=document.getElementById('queryProgressTrack');
+ if(track){track.setAttribute('aria-valuemax',String(total));track.setAttribute('aria-valuenow',String(completed));}
+ queryElapsedEl.textContent=`${Math.floor((Date.now()-queryProgressStartedAt)/1000)} s · ${completed}/${total} Stati completati`;
+ queryFootnoteEl.textContent=detail;
+}
 async function queryWikidata(query){
- const controller=new AbortController();
- const timeoutId=setTimeout(()=>controller.abort(),WIKIDATA_QUERY_TIMEOUT_MS);
- try{
-  const response=await fetch(sparqlUrl('https://query.wikidata.org/sparql',query),{
-   headers:{'Accept':'application/sparql-results+json'},
-   cache:'no-store',
-   signal:controller.signal
-  });
-  if(!response.ok){
-   const retry=response.headers.get('Retry-After');
-   let detail='';
-   try{detail=(await response.text()).slice(0,180).replace(/\\s+/g,' ');}catch(_){}
-   throw new Error(`Wikidata HTTP ${response.status}${retry?` · riprova tra ${retry}s`:''}${detail?` · ${detail}`:''}`);
-  }
-  const payload=await response.json();
-  if(!payload.results||!Array.isArray(payload.results.bindings))throw new Error('Risposta SPARQL non valida');
-  return payload.results.bindings;
- }catch(error){
-  if(error?.name==='AbortError')throw new Error(`timeout del browser dopo ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} secondi; Wikidata può comunque interrompere la query al proprio limite server di 60 secondi`);
-  if(error instanceof TypeError)throw new Error('connessione a Wikidata non riuscita (rete, CORS o endpoint non disponibile)');
-  throw error;
- }finally{clearTimeout(timeoutId);}
+ // The public v2/QLever endpoint is now available; keep v1 as a compatibility fallback.
+ const endpoints=[WIKIDATA_V2_ENDPOINT,WIKIDATA_V1_ENDPOINT];
+ let lastError=null;
+ for(let endpointIndex=0;endpointIndex<endpoints.length;endpointIndex++){
+  const endpoint=endpoints[endpointIndex];
+  const wait=Math.max(0,WIKIDATA_REQUEST_GAP_MS-(Date.now()-lastWikidataRequestAt));
+  if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
+  lastWikidataRequestAt=Date.now();
+  const controller=new AbortController();
+  const timeoutId=setTimeout(()=>controller.abort(),WIKIDATA_QUERY_TIMEOUT_MS);
+  try{
+   const response=await fetch(sparqlUrl(endpoint,query),{
+    headers:{'Accept':'application/sparql-results+json'},
+    cache:'no-store',
+    signal:controller.signal
+   });
+   if(!response.ok){
+    const retry=response.headers.get('Retry-After');
+    let detail='';
+    try{detail=(await response.text()).slice(0,150).replace(/\s+/g,' ');}catch(_){}
+    const error=new Error(`Wikidata ${endpointIndex===0?'v2':'v1'} HTTP ${response.status}${retry?` · Retry-After ${retry}s`:''}${detail?` · ${detail}`:''}`);
+    error.status=response.status;
+    error.retryAfter=retry;
+    // Fall back to v1 only for endpoint/compatibility errors, not for overload (500).
+    if(endpointIndex===0&&(response.status===400||response.status===404||response.status===405||response.status===501)){
+     lastError=error;continue;
+    }
+    if(response.status===429&&retry){
+     const seconds=Math.min(15,Math.max(1,Number(retry)||3));
+     await new Promise(resolve=>setTimeout(resolve,seconds*1000));
+     throw error;
+    }
+    throw error;
+   }
+   const payload=await response.json();
+   if(!payload.results||!Array.isArray(payload.results.bindings))throw new Error('Risposta SPARQL non valida');
+   return payload.results.bindings;
+  }catch(error){
+   lastError=error;
+   if(error?.name==='AbortError'){
+    const timed=new Error(`timeout client dopo ${Math.round(WIKIDATA_QUERY_TIMEOUT_MS/1000)} secondi; query ridotta automaticamente se il blocco contiene più Stati`);
+    timed.status=408;throw timed;
+   }
+   if(error instanceof TypeError&&endpointIndex===0){
+    // A browser/network failure on v2 may be endpoint-specific; try legacy once.
+    continue;
+   }
+   if(error instanceof TypeError&&endpointIndex===1)throw new Error('connessione a Wikidata non riuscita su endpoint v2 e v1 (rete o CORS)');
+   throw error;
+  }finally{clearTimeout(timeoutId);}
+ }
+ if(lastError instanceof TypeError)throw new Error('connessione a Wikidata non riuscita su endpoint v2 e v1 (rete o CORS)');
+ throw lastError||new Error('Richiesta Wikidata non riuscita');
 }
 function value(b,k){return b?.[k]?.value??'';}
 function parsePoint(wkt){const m=String(wkt||'').match(/Point\s*\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)/i);return m?{lon:Number(m[1]),lat:Number(m[2])}:null;}
@@ -268,10 +329,10 @@ function top3(items,kind){const out=[];for(const x of items){if(kind==='mountain
 const CURRENCY_OVERRIDES={BH:'ngultrum bhutanese',BO:'boliviano',CL:'peso cileno',CU:'peso cubano',SV:'dollaro statunitense',HT:'gourde haitiano',LS:'loti del Lesotho',NA:'dollaro namibiano',PS:'nuovo siclo israeliano',PA:'balboa panamense e dollaro statunitense',US:'dollaro statunitense',CH:'franco svizzero',UY:'peso uruguaiano'};
 function normalizeCurrencyLabels(iso2,labels,fallback){if(CURRENCY_OVERRIDES[iso2])return CURRENCY_OVERRIDES[iso2];const codes=uniqueLabels(labels.map(x=>x&&x.code).filter(Boolean));if(codes.length&&typeof Intl.DisplayNames==='function'){try{const names=new Intl.DisplayNames(['it'],{type:'currency'});for(const code of codes){const localized=names.of(code);if(localized&&localized!==code)return localized;}}catch(e){}}const bad=/\b(?:same day|next day|mvdol|che|chw|unidad(?:es)? de fomento|unità indicizzate)\b/i;const clean=uniqueLabels(labels.map(x=>String(x?.label??x).replace(/\s*\((?:same day|next day)\)\s*/ig,'').trim()).filter(x=>x&&!bad.test(x)));if(!clean.length)return fallback||null;return clean[0];}
 async function updateWikidata(){
- const isoValues=allIsoValues();
  const failures=[];
  const updatedCountries=new Set();
  const querySummaries=[];
+ const phaseResults=[];
  const phases=[
   'dati generali e capitale',
   'fusi orari, valute, lingue ufficiali e codici',
@@ -280,11 +341,13 @@ async function updateWikidata(){
   'città e popolazione urbana',
   'compagnie aeree e ferroviarie'
  ];
+ const countryByIso=new Map(countries.map(c=>[c.iso2,c]));
+ const isoValuesFor=list=>list.map(code=>`"${code}"`).join(' ');
+ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  async function runPhase(index,query,consume){
   status.textContent=`Wikidata ${index+1}/${phases.length} · ${phases[index]}…`;
   startQueryProgress(index+1,phases.length,phases[index]);
-  // Consente al browser di aggiornare barra e timer prima della richiesta di rete.
-  await new Promise(resolve=>setTimeout(resolve,30));
+  await delay(30);
   try{
    const rows=await queryWikidata(query);
    consume(rows);
@@ -298,10 +361,66 @@ async function updateWikidata(){
    return false;
   }
  }
- const basicQuery=`SELECT ?iso2 ?countryEN ?capitalLabel ?capitalPoint ?governmentLabel ?area ?population WHERE { VALUES ?iso2 { ${isoValues} } ?country wdt:P297 ?iso2. OPTIONAL {?country rdfs:label ?countryEN FILTER(LANG(?countryEN)="en")} OPTIONAL {?country wdt:P36 ?capital. OPTIONAL {?capital rdfs:label ?capitalLabel FILTER(LANG(?capitalLabel)="it")} OPTIONAL {?capital wdt:P625 ?capitalPoint.}} OPTIONAL {?country wdt:P122 ?government.} OPTIONAL {?country wdt:P2046 ?area.} OPTIONAL {?country wdt:P1082 ?population.} SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} }`;
- await runPhase(0,basicQuery,rows=>{
+ async function runChunkedPhase(index,buildQuery,consume,chunkSize=WIKIDATA_CHUNK_SIZE){
+  const codes=countries.map(c=>c.iso2);
+  const initialChunks=[];
+  for(let i=0;i<codes.length;i+=chunkSize)initialChunks.push(codes.slice(i,i+chunkSize));
+  let completedCountries=0,successfulChunks=0,failedChunks=0,requestCount=0;
+  const chunkFailures=[];
+  async function processChunk(chunk,depth=0,parentLabel='',rateLimitRetry=0){
+   requestCount++;
+   const current=chunkFailures.length;
+   const label=`${phases[index]} · blocco ${requestCount} · ${chunk[0]}–${chunk[chunk.length-1]} (${chunk.length} Stati)`;
+   startChunkQueryProgress(completedCountries,codes.length,label);
+   status.textContent=`Wikidata ${index+1}/${phases.length} · ${phases[index]} · ${completedCountries}/${codes.length} Stati completati…`;
+   await delay(20);
+   try{
+    const rows=await queryWikidata(buildQuery(chunk));
+    consume(rows);
+    completedCountries+=chunk.length;
+    successfulChunks++;
+    finishChunkQueryProgress(completedCountries,codes.length,true,`Blocco completato: ${chunk.length} Stati · ${rows.length.toLocaleString('it-IT')} record. ${completedCountries}/${codes.length} Stati elaborati.`);
+   }catch(error){
+    if(error.status===429&&rateLimitRetry<1){
+     const raw=String(error.retryAfter||'');
+     const asSeconds=Number(raw);
+     const retryMs=Number.isFinite(asSeconds)&&asSeconds>0?Math.min(20000,asSeconds*1000):3000;
+     status.textContent=`Wikidata: limite temporaneo richieste (HTTP 429); nuovo tentativo tra ${Math.ceil(retryMs/1000)} secondi…`;
+     await delay(retryMs);
+     await processChunk(chunk,depth,parentLabel,rateLimitRetry+1);
+     return;
+    }
+    const splittable=/(?:HTTP 500|HTTP 502|HTTP 503|HTTP 504|timeout client|timeout dopo|timed out)/i.test(error.message||'')||[408,500,502,503,504].includes(error.status);
+    if(splittable&&chunk.length>1&&depth<5){
+     const middle=Math.ceil(chunk.length/2);
+     status.textContent=`Wikidata · risposta non riuscita per ${chunk.length} Stati; suddivisione automatica in blocchi più piccoli…`;
+     queryFootnoteEl.textContent=`Il blocco ${chunk[0]}–${chunk[chunk.length-1]} verrà suddiviso per ridurre il carico della query.`;
+     await delay(900);
+     await processChunk(chunk.slice(0,middle),depth+1, label);
+     await processChunk(chunk.slice(middle),depth+1, label);
+    }else{
+     completedCountries+=chunk.length;
+     failedChunks++;
+     chunkFailures.push(`${chunk.join(',')}: ${error.message}`);
+     finishChunkQueryProgress(completedCountries,codes.length,false,`Blocco non riuscito (${chunk.length} Stati). ${completedCountries}/${codes.length} Stati elaborati. Gli altri blocchi continueranno.`);
+    }
+   }
+  }
+  for(const chunk of initialChunks){
+   await processChunk(chunk);
+  }
+  const summary=`${successfulChunks} blocchi riusciti, ${failedChunks} non riusciti; ${completedCountries}/${codes.length} Stati processati`;
+  if(chunkFailures.length){
+   failures.push(`${phases[index]}: ${chunkFailures.slice(0,6).join(' | ')}${chunkFailures.length>6?` | altri ${chunkFailures.length-6} blocchi non riusciti`:''}`);
+   querySummaries.push(`${phases[index]}: ${summary}`);
+  }else querySummaries.push(`${phases[index]}: ${summary}`);
+  return failedChunks===0;
+ }
+
+ const basicQuery=`SELECT ?iso2 ?countryEN ?capitalLabel ?capitalPoint ?governmentLabel ?area ?population WHERE { VALUES ?iso2 { ${isoValuesFor(countries.map(c=>c.iso2))} } ?country wdt:P297 ?iso2. OPTIONAL {?country rdfs:label ?countryEN FILTER(LANG(?countryEN)="en")} OPTIONAL {?country wdt:P36 ?capital. OPTIONAL {?capital rdfs:label ?capitalLabel FILTER(LANG(?capitalLabel)="it")} OPTIONAL {?capital wdt:P625 ?capitalPoint.}} OPTIONAL {?country wdt:P122 ?government.} OPTIONAL {?country wdt:P2046 ?area.} OPTIONAL {?country wdt:P1082 ?population.} SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} }`;
+ phaseResults.push(await runPhase(0,basicQuery,rows=>{
   for(const b of rows){
-   const c=countries.find(x=>x.iso2===value(b,'iso2'));if(!c)continue;
+   const c=countryByIso.get(value(b,'iso2'));if(!c)continue;
    if(value(b,'countryEN'))c.name_en=value(b,'countryEN');
    if(value(b,'capitalLabel'))c.capital=value(b,'capitalLabel');
    const pt=parsePoint(value(b,'capitalPoint'));if(pt){c.capital_lat=pt.lat;c.capital_lon=pt.lon;}
@@ -310,13 +429,14 @@ async function updateWikidata(){
    const pop=Number(value(b,'population'));if(Number.isFinite(pop)&&pop>0){c.population_millions=Math.round(pop/1e6*1000)/1000;c.population_source='Wikidata (P1082; controllare data di riferimento)';}
    updatedCountries.add(c.iso2);
   }
- });
- const listQuery=`SELECT ?iso2 ?kind ?itemLabel ?currencyCode WHERE { VALUES ?iso2 { ${isoValues} } ?country wdt:P297 ?iso2. { ?country wdt:P421 ?item. BIND("timezone" AS ?kind) } UNION { ?country wdt:P38 ?item. BIND("currency" AS ?kind) } UNION { ?country wdt:P37 ?item. BIND("language" AS ?kind) } UNION { ?country wdt:P474 ?item. BIND("calling" AS ?kind) } UNION { ?country wdt:P78 ?item. BIND("domain" AS ?kind) } OPTIONAL {?item wdt:P498 ?currencyCode.} SERVICE wikibase:label { bd:serviceParam wikibase:language "it,en". } }`;
- await runPhase(1,listQuery,rows=>{
+ }));
+
+ const listQuery=`SELECT ?iso2 ?kind ?itemLabel ?currencyCode WHERE { VALUES ?iso2 { ${isoValuesFor(countries.map(c=>c.iso2))} } ?country wdt:P297 ?iso2. { ?country wdt:P421 ?item. BIND("timezone" AS ?kind) } UNION { ?country wdt:P38 ?item. BIND("currency" AS ?kind) } UNION { ?country wdt:P37 ?item. BIND("language" AS ?kind) } UNION { ?country wdt:P474 ?item. BIND("calling" AS ?kind) } UNION { ?country wdt:P78 ?item. BIND("domain" AS ?kind) } OPTIONAL {?item wdt:P498 ?currencyCode.} SERVICE wikibase:label { bd:serviceParam wikibase:language "it,en". } }`;
+ phaseResults.push(await runPhase(1,listQuery,rows=>{
   const grouped={};
   for(const b of rows){const code=value(b,'iso2'),kind=value(b,'kind'),label=value(b,'itemLabel');if(!code||!kind||!label)continue;(grouped[code]??={timezone:[],currency:[],language:[],calling:[],domain:[]})[kind].push(kind==='currency'?{label,code:value(b,'currencyCode')}:label);}
   for(const [code,g] of Object.entries(grouped)){
-   const c=countries.find(x=>x.iso2===code);if(!c)continue;
+   const c=countryByIso.get(code);if(!c)continue;
    if(g.timezone.length){const normalized=normalizeOffset(uniqueLabels(g.timezone).join('; '));if(normalized)c.utc_offsets=normalized;}
    if(g.currency.length)c.currencies=normalizeCurrencyLabels(code,g.currency,c.currencies);
    if(g.language.length)c.official_languages=uniqueLabels(g.language).join('; ');
@@ -324,13 +444,14 @@ async function updateWikidata(){
    if(g.domain.length)c.internet_domain=uniqueLabels(g.domain).join('; ');
    updatedCountries.add(code);
   }
- });
- const featureQuery=`SELECT ?iso2 ?kind ?featureLabel ?measure WHERE { VALUES ?iso2 { ${isoValues} } ?country wdt:P297 ?iso2. { ?feature wdt:P17 ?country; wdt:P31/wdt:P279* wd:Q8502; wdt:P2044 ?measure. BIND("mountain" AS ?kind) } UNION { ?feature wdt:P17 ?country; wdt:P31/wdt:P279* wd:Q4022; wdt:P2043 ?measure. BIND("river" AS ?kind) } UNION { ?feature wdt:P17 ?country; wdt:P31/wdt:P279* wd:Q23397; wdt:P2046 ?measure. BIND("lake" AS ?kind) } SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} } ORDER BY ?iso2 ?kind DESC(?measure) LIMIT 22000`;
- await runPhase(2,featureQuery,rows=>{
+ }));
+
+ const featureQueryFor=chunk=>`SELECT ?iso2 ?kind ?featureLabel ?measure WHERE { VALUES ?iso2 { ${isoValuesFor(chunk)} } ?country wdt:P297 ?iso2. { ?feature wdt:P17 ?country; wdt:P31/wdt:P279* wd:Q8502; wdt:P2044 ?measure. BIND("mountain" AS ?kind) } UNION { ?feature wdt:P17 ?country; wdt:P31/wdt:P279* wd:Q4022; wdt:P2043 ?measure. BIND("river" AS ?kind) } UNION { ?feature wdt:P17 ?country; wdt:P31/wdt:P279* wd:Q23397; wdt:P2046 ?measure. BIND("lake" AS ?kind) } SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} } ORDER BY ?iso2 ?kind DESC(?measure) LIMIT 6500`;
+ phaseResults.push(await runChunkedPhase(2,featureQueryFor,rows=>{
   const grouped={};
   for(const b of rows){const code=value(b,'iso2'),kind=value(b,'kind'),label=value(b,'featureLabel'),measure=Number(value(b,'measure'));if(!code||!kind||!label)continue;(grouped[code]??={mountain:[],river:[],lake:[]})[kind].push({label,measure});}
   for(const [code,g] of Object.entries(grouped)){
-   const c=countries.find(x=>x.iso2===code);if(!c)continue;
+   const c=countryByIso.get(code);if(!c)continue;
    for(const kind of ['mountain','river','lake']){
     const result=top3(g[kind].sort((a,b)=>(b.measure||0)-(a.measure||0)),kind);
     if(kind==='mountain'&&result)c.highest_points_3=result;
@@ -339,17 +460,19 @@ async function updateWikidata(){
    }
    updatedCountries.add(code);
   }
- });
- const peakQuery=`SELECT ?iso2 ?peakLabel ?height WHERE { VALUES ?iso2 { ${isoValues} } ?country wdt:P297 ?iso2; wdt:P610 ?peak. ?peak wdt:P2044 ?height. SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} }`;
- await runPhase(3,peakQuery,rows=>{
-  for(const b of rows){const c=countries.find(x=>x.iso2===value(b,'iso2'));if(!c)continue;const label=value(b,'peakLabel');const height=Number(value(b,'height'));if(label){const point=Number.isFinite(height)&&height>0?`${label} (${Math.round(height).toLocaleString('it-IT')} m)`:label;c.highest_points_3=c.highest_points_3?uniqueLabels([c.highest_points_3,point]).join('; '):point;updatedCountries.add(c.iso2);}}
- });
- const cityQuery=`SELECT ?iso2 ?cityLabel ?cityPopulation ?cityType WHERE { VALUES ?iso2 { ${isoValues} } ?country wdt:P297 ?iso2. { ?country wdt:P36 ?city. BIND("capital" AS ?cityType) } UNION { ?city wdt:P17 ?country; wdt:P31 wd:Q515. BIND("city" AS ?cityType) } OPTIONAL {?city wdt:P1082 ?cityPopulation.} SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} } ORDER BY ?iso2 DESC(?cityPopulation) LIMIT 18000`;
- await runPhase(4,cityQuery,rows=>{
+ }));
+
+ const peakQuery=`SELECT ?iso2 ?peakLabel ?height WHERE { VALUES ?iso2 { ${isoValuesFor(countries.map(c=>c.iso2))} } ?country wdt:P297 ?iso2; wdt:P610 ?peak. ?peak wdt:P2044 ?height. SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} }`;
+ phaseResults.push(await runPhase(3,peakQuery,rows=>{
+  for(const b of rows){const c=countryByIso.get(value(b,'iso2'));if(!c)continue;const label=value(b,'peakLabel');const height=Number(value(b,'height'));if(label){const point=Number.isFinite(height)&&height>0?`${label} (${Math.round(height).toLocaleString('it-IT')} m)`:label;c.highest_points_3=c.highest_points_3?uniqueLabels([c.highest_points_3,point]).join('; '):point;updatedCountries.add(c.iso2);}}
+ }));
+
+ const cityQueryFor=chunk=>`SELECT ?iso2 ?cityLabel ?cityPopulation ?cityType WHERE { VALUES ?iso2 { ${isoValuesFor(chunk)} } ?country wdt:P297 ?iso2. { ?country wdt:P36 ?city. BIND("capital" AS ?cityType) } UNION { ?city wdt:P17 ?country; wdt:P31 wd:Q515. BIND("city" AS ?cityType) } OPTIONAL {?city wdt:P1082 ?cityPopulation.} SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} } ORDER BY ?iso2 DESC(?cityPopulation) LIMIT 5000`;
+ phaseResults.push(await runChunkedPhase(4,cityQueryFor,rows=>{
   const grouped={};
   for(const b of rows){const code=value(b,'iso2'),label=value(b,'cityLabel'),pop=Number(value(b,'cityPopulation')),type=value(b,'cityType');if(!code||!label)continue;(grouped[code]??=[]).push({label,pop:Number.isFinite(pop)&&pop>0?pop:null,type});}
   for(const [code,items] of Object.entries(grouped)){
-   const c=countries.find(x=>x.iso2===code);if(!c)continue;
+   const c=countryByIso.get(code);if(!c)continue;
    const seen=new Set();const cap=items.find(x=>x.type==='capital')||{label:c.capital||'',pop:null};const chosen=[];
    if(cap.label){seen.add(cap.label.toLowerCase());chosen.push(cap);}
    const ordered=items.filter(x=>x.label&&x.type!=='capital').sort((a,b)=>(b.pop||0)-(a.pop||0));
@@ -357,23 +480,25 @@ async function updateWikidata(){
    c.major_cities_8=chosen.slice(0,8).map(x=>`${x.label} (${x.pop?fmtMillions(x.pop):'pop. n.d.'})`).join('; ')||null;
    updatedCountries.add(code);
   }
- });
- const carrierQuery=`SELECT ?iso2 ?kind ?carrierLabel WHERE { VALUES ?iso2 { ${isoValues} } ?country wdt:P297 ?iso2. { ?carrier wdt:P17 ?country; schema:description ?description. FILTER(LANG(?description)="en" && (CONTAINS(LCASE(?description),"flag carrier airline") || CONTAINS(LCASE(?description),"flag carrier") || CONTAINS(LCASE(?description),"national airline"))) BIND("airline" AS ?kind) } UNION { ?carrier wdt:P17 ?country; schema:description ?description. FILTER(LANG(?description)="en" && (CONTAINS(LCASE(?description),"national railway operator") || CONTAINS(LCASE(?description),"national railway company") || CONTAINS(LCASE(?description),"national railway of") || CONTAINS(LCASE(?description),"state railway company") || CONTAINS(LCASE(?description),"national rail operator"))) BIND("railway" AS ?kind) } SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} } LIMIT 2500`;
- await runPhase(5,carrierQuery,rows=>{
+ }));
+
+ const carrierQueryFor=chunk=>`SELECT ?iso2 ?kind ?carrierLabel WHERE { VALUES ?iso2 { ${isoValuesFor(chunk)} } ?country wdt:P297 ?iso2. { ?carrier wdt:P17 ?country; schema:description ?description. FILTER(LANG(?description)="en" && (CONTAINS(LCASE(?description),"flag carrier airline") || CONTAINS(LCASE(?description),"flag carrier") || CONTAINS(LCASE(?description),"national airline"))) BIND("airline" AS ?kind) } UNION { ?carrier wdt:P17 ?country; schema:description ?description. FILTER(LANG(?description)="en" && (CONTAINS(LCASE(?description),"national railway operator") || CONTAINS(LCASE(?description),"national railway company") || CONTAINS(LCASE(?description),"national railway of") || CONTAINS(LCASE(?description),"state railway company") || CONTAINS(LCASE(?description),"national rail operator"))) BIND("railway" AS ?kind) } SERVICE wikibase:label {bd:serviceParam wikibase:language "it,en".} } LIMIT 1800`;
+ phaseResults.push(await runChunkedPhase(5,carrierQueryFor,rows=>{
   const grouped={};
   for(const b of rows){const code=value(b,'iso2'),kind=value(b,'kind'),label=value(b,'carrierLabel');if(!code||!kind||!label)continue;(grouped[code]??={airline:[],railway:[]})[kind].push(label);}
   for(const [code,g] of Object.entries(grouped)){
-   const c=countries.find(x=>x.iso2===code);if(!c)continue;
+   const c=countryByIso.get(code);if(!c)continue;
    if(g.airline.length)c.national_airline=uniqueLabels(g.airline).join('; ');
    if(g.railway.length)c.national_railway_operator=uniqueLabels(g.railway).join('; ');
    updatedCountries.add(code);
   }
- });
+ }));
+
  const stamp=new Date().toISOString();
- for(const iso2 of updatedCountries){const c=countries.find(x=>x.iso2===iso2);if(c){c.geography_source='Wikidata Query Service';c.geography_updated_at=stamp;}}
- const successful=querySummaries.filter(x=>!x.endsWith('non disponibile')).length;
+ for(const iso2 of updatedCountries){const c=countryByIso.get(iso2);if(c){c.geography_source='Wikidata Query Service (endpoint v2; fallback v1)';c.geography_updated_at=stamp;}}
+ const successful=phaseResults.filter(Boolean).length;
  const details=failures.length?` · problemi: ${failures.join(' | ')}`:'';
- return `${successful}/${phases.length} richieste Wikidata riuscite; ${updatedCountries.size} Stati con almeno un dato aggiornato${details}`;
+ return `${successful}/${phases.length} fasi completate; ${updatedCountries.size} Stati con almeno un dato aggiornato · ${querySummaries.join(' · ')}${details}`;
 }
 async function fetchWithRetry(url,{timeoutMs=120000,retries=1,label='download'}={}){
  let lastError=null;
@@ -393,7 +518,7 @@ async function fetchWithRetry(url,{timeoutMs=120000,retries=1,label='download'}=
     continue;
    }
    if(error?.name==='AbortError')throw new Error(`${label}: timeout dopo ${Math.round(timeoutMs/1000)} secondi`);
-   if(isNetwork)throw new Error(`${label}: NetworkError. Il browser non riesce a leggere la risposta (possibile problema di rete, CORS o blocco del server); riprova o usa un endpoint/proxy compatibile.`);
+   if(isNetwork)throw new Error(`${label}: NetworkError dopo ${attempt+1} tentativi. È un problema di rete/CORS del download ONU (indipendente dalle query Wikidata); per evitare falsi risultati il sito non sostituisce la fonte ONU con dati non equivalenti.`);
    throw error;
   }
  }
@@ -453,24 +578,38 @@ async function updateReligion(){
  return `${changed} Stati aggiornati · anno ${targetYear} · ISO ${codeMatches}, nome ${nameMatches}`;
 }
 async function updateMeanAge(){
- if(!('DecompressionStream' in window))throw new Error('Il browser non supporta la decompressione GZip richiesta dal file ONU');
- const r=await fetchWithRetry(WPP_SINGLE_AGE_URL,{timeoutMs:120000,retries:1,label:'ONU WPP 2024'});if(!r.ok)throw new Error('ONU WPP HTTP '+r.status);
+ // Prefer the compact JSON generated by the repository's GitHub Action.
+ // It downloads the official UN bulk file server-side, avoiding browser CORS and large transfers.
+ try{
+  const localUrl=new URL('./data/wpp_mean_age_2026.json',window.location.href).toString();
+  const localResponse=await fetch(localUrl,{cache:'no-store'});
+  if(localResponse.ok){
+   const payload=await localResponse.json();
+   const ages=payload&&payload.ages&&typeof payload.ages==='object'?payload.ages:null;
+   if(ages&&Number(payload.year)===2026){
+    let changed=0;
+    for(const [code,raw] of Object.entries(ages)){
+     const c=countries.find(x=>x.iso3===code);const age=Number(raw);
+     if(!c||!Number.isFinite(age)||age<=0||age>100)continue;
+     c.average_age_years=Math.round(age*10)/10;
+     c.mean_age_source='ONU, World Population Prospects 2024 · media ponderata per età singola, 2026 (precalcolata da GitHub Actions)';
+     changed++;
+    }
+    if(changed)return `${changed} Stati aggiornati · WPP 2024 · JSON locale precalcolato (${payload.generated_at||'data di generazione n.d.'})`;
+   }
+  }
+ }catch(localError){
+  // Continue with the official direct download for deployments that have not installed the workflow yet.
+ }
+ if(!('DecompressionStream' in window))throw new Error('Il browser non supporta la decompressione GZip richiesta dal file ONU; aggiungi il workflow GitHub per usare il JSON precalcolato');
+ const r=await fetchWithRetry(WPP_SINGLE_AGE_URL,{timeoutMs:120000,retries:2,label:'ONU WPP 2024'});if(!r.ok)throw new Error('ONU WPP HTTP '+r.status);
+ if(!r.body)throw new Error('Risposta ONU senza corpo scaricabile; aggiungi il workflow GitHub per usare il JSON precalcolato');
  const stream=r.body.pipeThrough(new DecompressionStream('gzip'));const textData=await new Response(stream).text();const rows=parseCsv(textData);if(rows.length<2)throw new Error('File ONU vuoto');
  const headers=rows[0].map(x=>x.trim().replace(/^\uFEFF/,''));function idx(candidates){return headers.findIndex(h=>candidates.includes(h.toLowerCase()));}
  const isoIx=idx(['iso3_code','iso3']);const yearIx=idx(['time','year']);const ageIx=idx(['agegrpstart','age']);const maleIx=idx(['popmale']);const femaleIx=idx(['popfemale']);const totalIx=idx(['poptotal']);
  if([isoIx,yearIx,ageIx].some(x=>x<0)||([totalIx,maleIx,femaleIx].every(x=>x<0)))throw new Error('Schema del file ONU non riconosciuto: '+headers.join(', '));
  const sums={};for(const row of rows.slice(1)){if(String(row[yearIx])!=='2026')continue;const code=String(row[isoIx]||'').toUpperCase();if(!code)continue;const age=Number(row[ageIx]);let pop=totalIx>=0?Number(row[totalIx]):Number(row[maleIx])+Number(row[femaleIx]);if(!Number.isFinite(age)||!Number.isFinite(pop)||pop<=0)continue;const a=sums[code]??={weighted:0,total:0};a.weighted+=Math.min(age,100)*pop;a.total+=pop;}
  let changed=0;for(const [code,a] of Object.entries(sums)){const c=countries.find(x=>x.iso3===code);if(!c||!a.total)continue;c.average_age_years=Math.round(a.weighted/a.total*10)/10;c.mean_age_source='ONU, World Population Prospects 2024 · popolazione per età singola, variante media, 2026 (proiezione)';changed++;}if(!changed)throw new Error('Nessun Paese con codice ISO-3 riconosciuto nel file ONU');return changed;
-}
-function normalizeLanguageName(s){
- const map={english:'inglese',spanish:'spagnolo',portuguese:'portoghese',french:'francese',arabic:'arabo',russian:'russo',hindi:'hindi',urdu:'urdu',bengali:'bengalese',chinese:'cinese',mandarin:'cinese mandarino',german:'tedesco',italian:'italiano',japanese:'giapponese',korean:'coreano',swahili:'swahili',hausa:'hausa',amharic:'amarico',yoruba:'yoruba',igbo:'igbo',somali:'somalo',turkish:'turco',persian:'persiano',farsi:'persiano',dutch:'neerlandese',greek:'greco',polish:'polacco',ukrainian:'ucraino',romanian:'rumeno',serbian:'serbo',croatian:'croato',bulgarian:'bulgaro',thai:'thailandese',vietnamese:'vietnamita',indonesian:'indonesiano',malay:'malese',filipino:'filippino',tagalog:'tagalog',nepali:'nepalese',sinhala:'singalese',tamil:'tamil',telugu:'telugu',marathi:'marathi',punjabi:'punjabi',pashto:'pashtu',dari:'dari',khmer:'khmer',lao:'lao',burmese:'birmano',mongolian:'mongolo',kazakh:'kazako',uzbek:'uzbeco',azerbaijani:'azero',armenian:'armeno',georgian:'georgiano',hebrew:'ebraico',kurdish:'curdo',somali:'somalo',czech:'ceco',slovak:'slovacco',hungarian:'ungherese',swedish:'svedese',norwegian:'norvegese',danish:'danese',finnish:'finlandese',icelandic:'islandese',irish:'irlandese',welsh:'gallese',albanian:'albanese',macedonian:'macedone',lithuanian:'lituano',latvian:'lettone',estonian:'estone',catalan:'catalano',basque:'basco',galician:'galiziano',afrikaans:'afrikaans',zulu:'zulu',xhosa:'xhosa',kirundi:'kirundi',kikongo:'kikongo',lingala:'lingala',setswana:'setswana',sesotho:'sesotho',malagasy:'malgascio',kinyarwanda:'kinyarwanda',tigrinya:'tigrino',wolof:'wolof',fulani:'fula',bambara:'bambara',akan:'akan',guarani:'guaraní',quechua:'quechua',aymara:'aymara',maori:'maori',samoan:'samoano',tongan:'tongano',fijian:'figiano',haitian_creole:'creolo haitiano'};
- const key=String(s||'').toLowerCase().replace(/\s*\(.*?\)\s*/g,'').trim().replace(/[^a-z_]/g,'_').replace(/_+/g,'_').replace(/^_|_$/g,'');return map[key]||s;
-}
-function recursiveText(o){if(!o||typeof o!=='object')return '';if(typeof o.text==='string')return o.text;if(typeof o.value==='string')return o.value;for(const v of Object.values(o)){const x=recursiveText(v);if(x)return x;}return '';}
-function parseLanguageEntries(node){
- const items=[];function walk(o){if(!o||typeof o!=='object')return;if(Array.isArray(o)){o.forEach(walk);return;}const name=o.name||o.language||o.label;const pct=o.percent??o.percentage??o.share;if(name&&pct!==undefined){const v=Number(String(pct).replace('%','').replace(',','.'));if(Number.isFinite(v))items.push({name:normalizeLanguageName(name),v});}for(const [k,v] of Object.entries(o)){if(k!=='name'&&k!=='language'&&k!=='label'&&k!=='percent'&&k!=='percentage'&&k!=='share')walk(v);}}walk(node);
- if(!items.length){const text=recursiveText(node);const re=/([^,;\n]+?)\s+(\d{1,3}(?:[.,]\d+)?)\s*%/g;let m;while((m=re.exec(text))!==null){let name=m[1].replace(/\s*\([^)]*\)\s*/g,' ').trim();if(name&&name.length<80)items.push({name:normalizeLanguageName(name),v:Number(m[2].replace(',','.'))});}}
- const best=new Map();for(const x of items){if(!best.has(x.name)||best.get(x.name)<x.v)best.set(x.name,x.v);}return Array.from(best,([name,v])=>({name,v})).sort((a,b)=>b.v-a.v).slice(0,3);
 }
 function flattenIndex(index){
  const out=[];
