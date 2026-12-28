@@ -32,4 +32,34 @@ Fonti da usare per una versione statistica validata
 - Wikidata SPARQL/API: https://www.wikidata.org/wiki/Wikidata:Data_access
 - CIA World Factbook: https://www.cia.gov/the-world-factbook/ (pubblicazione terminata nel 2026; usare solo come archivio storico). Notizia AP: https://apnews.com/article/fbec61ce16c4b3db59db9cefce0da043
 
+
+**Versione 2.0**
+
+## Modifiche in questa versione
+- Le **8 città principali comprendono la capitale** (come prima voce); non vengono più presentate come città “dopo la capitale”.
+- La colonna è **Età media (anni)**. Il dato aggiornato viene calcolato come media ponderata della popolazione per età singola da ONU WPP 2024, utilizzando la proiezione al 1° luglio 2026.
+- Il fuso orario viene normalizzato in `UTC±HH:MM`; sono rimossi valori abbreviati come `UTC+3` e separatori finali superflui.
+- La valuta è espressa in italiano e viene ridotta alla valuta corrente principale. Per alcuni ordinamenti monetari con più strumenti in circolazione (es. Panama) il campo conserva una breve indicazione congiunta.
+- I tre punti più elevati riportano l'altitudine in metri quando disponibile.
+- Le colonne delle lingue principali e delle lingue ufficiali sono unificate: vengono mostrate solo lingue con percentuale documentata; le lingue ufficiali di Wikidata sono usate come controllo, senza inventare percentuali.
+- ISO alpha-2 e alpha-3 sono uniti nello stesso campo (`XX, XXX`); la colonna ISO numerica è rimossa.
+- Le religioni mostrate sono le tre affiliazioni religiose maggiori; la categoria “non affiliati” è esclusa perché non rappresenta una religione.
+- Il pulsante aggiorna anche fiumi, laghi, vette, città, compagnie aeree e operatori ferroviari quando le fonti riportano dati strutturati.
+
+## Fonti e metodo
+- **Wikidata Query Service**: dati strutturati di capitali, coordinate, città e popolazioni, montagne/vette, fiumi, laghi, governo, fusi, valute, lingue, prefissi, domini e operatori nazionali identificabili. La copertura varia in base alla completezza delle schede e non tutti i Paesi hanno necessariamente tre voci.
+- **ONU, World Population Prospects 2024**: età per anno singolo. La media aritmetica ponderata viene calcolata dal sito per il 2026 (proiezione della variante media), non è un'età mediana né una misura censuaria osservata.
+- **Pew Research Center / Our World in Data**: quote delle principali affiliazioni religiose, ultimo anno comparabile 2020 (dataset pubblicato nel 2025); stime basate su oltre 2.700 censimenti e indagini e con copertura di 201 Paesi e territori.
+- **CIA World Factbook**: archivio mirror per percentuali linguistiche; si tratta di dati storici, non di una serie aggiornata dopo la chiusura del Factbook ufficiale nel febbraio 2026.
+- **ONU, World Urbanization Prospects 2025**: riferimento internazionale per confronti urbani. L'interfaccia recupera città e popolazioni da Wikidata; gli anni di riferimento e i confini amministrativi possono differire tra Paesi.
+- **UNESCO/WHYMAP** e **WWF Global Lakes and Wetlands Database**: repertori globali di riferimento per i sistemi fluviali e lacustri; i dati per singolo Paese vengono recuperati da Wikidata quando disponibili.
+- **IATA** e **UIC**: directory aggiornate per verificare compagnie aeree e imprese ferroviarie. La presenza in tali directory non dimostra da sola che un'impresa sia il vettore di bandiera o l'operatore ferroviario nazionale.
+
+## Licenze e attribuzione
+- ONU WPP 2024: attribuzione a UN DESA, Population Division; licenza indicata nei metadati ufficiali.
+- Our World in Data: CC BY per l'elaborazione; attribuire Pew Research Center per i dati originali.
+- CIA Factbook: contenuti governativi USA in pubblico dominio; `factbook.json` è un archivio mirror di terzi e non è affiliato alla CIA.
+- Wikidata: CC0.
+- UNESCO, WWF, IATA e UIC: rispettare le condizioni d'uso e di riutilizzo indicate dai rispettivi titolari.
+
 Data di preparazione: 28 dicembre 2026.
