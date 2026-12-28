@@ -13,8 +13,18 @@ Aprire index.html. Selezionare uno dei sei continenti. Il pulsante “Aggiorna d
 Perimetro geografico
 193 Stati membri ONU + Santa Sede e Stato di Palestina. Modello a sei continenti: America è trattata come continente unico; l’Antartide è selezionabile ma non contiene Stati sovrani. La Russia è classificata in Europa; Turchia, Cipro, Caucaso e Kazakistan in Asia.
 
-AVVERTENZA SULLA QUALITÀ
-Questo rilascio è una base esplorativa, non un dataset ufficiale completo. I dati base di superficie, capitale, fuso orario, valute, prefissi, lingue ufficiali e popolazione sono stati compilati a partire dal dataset locale Python CountryInfo (snapshot storico); la popolazione in particolare NON è una stima ONU aggiornata al 2026. Alcuni valori di Andorra, Montenegro, Myanmar, Santa Sede e Palestina sono stati inseriti come valori di riferimento e devono essere verificati. Le celle vuote indicano dati mancanti o non comparabili; non sono stati inventati dati per città, età mediana, percentuali di religione/lingua, montagne, fiumi, laghi, compagnie aeree o ferroviarie.
+Campi aggiornati da Wikidata, se documentati
+- capitale e coordinate del capoluogo; superficie se mancante; forma/sistema di governo; popolazione (P1082).
+- fusi orari, valute, lingue ufficiali, prefissi telefonici e domini internet.
+- montagne/cime, fiumi, laghi e città ordinate per popolazione.
+
+Fonti e limiti
+- Wikidata è una base di conoscenza collaborativa: copertura e qualità variano tra Paesi. I dati mancanti restano vuoti e le città possono riferirsi a confini/anni diversi.
+- Per dati demografici comparabili usare ONU World Population Prospects 2024 (popolazione nazionale) e World Urbanization Prospects 2025 (città/agglomerazioni). Il CSV iniziale conserva la popolazione del dataset di base, esplicitamente marcata come storica; il pulsante può sostituirla con il valore Wikidata P1082 quando presente.
+- La CIA ha cessato la pubblicazione del World Factbook nel 2026; il collegamento è mantenuto solo come riferimento storico.
+
+Nota
+Il pulsante aggiorna i dati nel browser e consente di esportare un CSV aggiornato. Non può modificare da solo i file già pubblicati sul repository GitHub: dopo l'esportazione, sostituisci manualmente il CSV nel repository per pubblicare la nuova versione.
 
 Fonti da usare per una versione statistica validata
 - ONU, World Population Prospects 2024: https://population.un.org/wpp/
