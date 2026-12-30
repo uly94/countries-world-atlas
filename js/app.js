@@ -86,11 +86,143 @@ const missing = '<span class="muted">Non disponibile</span>';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmt(v){if(v===null||v===undefined||v==='')return missing;return esc(v);}
 function num(v,d=2){if(v===null||v===undefined||v==='')return missing;const n=Number(v);return Number.isFinite(n)?'<span class="num">'+n.toLocaleString('it-IT',{maximumFractionDigits:d})+'</span>':fmt(v);}
-function mapSvg(c){
- const lat=Number(c.capital_lat), lon=Number(c.capital_lon);
- if(!Number.isFinite(lat)||!Number.isFinite(lon)) return '<span class="muted">Mappa n/d</span>';
- const x=Math.max(2,Math.min(118,(lon+180)/360*120)); const y=Math.max(2,Math.min(58,(90-lat)/180*60));
- return `<svg class="map" viewBox="0 0 120 60" role="img" aria-label="Posizione approssimativa di ${esc(c.name)}"><rect x="0" y="0" width="120" height="60" rx="6" fill="#f7fafc"/><g fill="#dce6ec" stroke="#c6d3dc" stroke-width=".45"><path d="M5 10 13 5 24 7 28 13 24 18 27 23 22 27 19 34 14 31 12 26 7 23 4 17Z"/><path d="M24 33 30 35 32 41 29 48 27 56 24 52 23 45 21 39Z"/><path d="M53 12 60 8 68 10 71 14 67 18 61 19 58 16Z"/><path d="M57 21 64 18 72 20 76 25 72 29 67 28 63 32 59 29Z"/><path d="M75 11 86 8 96 12 105 18 111 27 105 31 97 27 91 32 85 28 79 21Z"/><path d="M93 38 101 37 108 41 105 48 98 50 93 45Z"/></g><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.1" fill="#c75c45" stroke="#fff" stroke-width="1.3"/></svg>`;
+const boundaryFeatures = Array.isArray(window.ATLANTE_BOUNDARIES) ? window.ATLANTE_BOUNDARIES : [];
+const boundaryIndex = new Map(boundaryFeatures.map(feature => [feature.k, feature.c]));
+const regionalMapCache = new Map();
+const boundaryAliases = {
+  XKX: "KOS",
+  "Cipro del Nord": "CYN",
+  Somaliland: "SOL"
+};
+function unwrapLongitude(value, reference) {
+  const longitude = Number(value);
+  return reference + (((longitude - reference + 540) % 360) - 180);
+}
+function mapPolygonBounds(polygon, referenceLon) {
+  const ring = polygon && polygon[0] ? polygon[0] : [];
+  if (!ring.length) return null;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const point of ring) {
+    const x = unwrapLongitude(point[0], referenceLon);
+    const y = Number(point[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return {minX, maxX, minY, maxY, centerX:(minX+maxX)/2, centerY:(minY+maxY)/2};
+}
+function mapPolygonPath(polygon, project) {
+  let path = "";
+  for (const ring of polygon) {
+    if (!ring || ring.length < 4) continue;
+    for (let i = 0; i < ring.length; i++) {
+      const point = project(ring[i]);
+      path += (i === 0 ? "M" : "L") + point[0].toFixed(1) + " " + point[1].toFixed(1) + " ";
+    }
+    path += "Z ";
+  }
+  return path.trim();
+}
+function mapBoundsIntersect(a, b) {
+  return a.maxX >= b.minX && a.minX <= b.maxX && a.maxY >= b.minY && a.minY <= b.maxY;
+}
+function mapSvg(c) {
+  const cacheKey = String(c.iso3 || c.name);
+  if (regionalMapCache.has(cacheKey)) return regionalMapCache.get(cacheKey);
+  const lat = Number(c.capital_lat), lon = Number(c.capital_lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return '<span class="muted">Mappa n/d</span>';
+
+  let targetKey = c.iso3 && boundaryIndex.has(c.iso3) ? c.iso3 : null;
+  if (!targetKey && boundaryAliases[c.iso3] && boundaryIndex.has(boundaryAliases[c.iso3])) targetKey = boundaryAliases[c.iso3];
+  if (!targetKey && boundaryAliases[c.name] && boundaryIndex.has(boundaryAliases[c.name])) targetKey = boundaryAliases[c.name];
+
+  const sourcePolygons = targetKey ? (boundaryIndex.get(targetKey) || []) : [];
+  const polygonInfo = sourcePolygons.map(polygon => {
+    const bounds = mapPolygonBounds(polygon, lon);
+    if (!bounds) return null;
+    const dx = (bounds.centerX - lon) * Math.max(0.25, Math.cos(lat * Math.PI / 180));
+    const dy = bounds.centerY - lat;
+    return {polygon, bounds, distance:Math.hypot(dx, dy)};
+  }).filter(Boolean);
+
+  let selectedPolygons = [];
+  if (polygonInfo.length) {
+    const nearest = polygonInfo.reduce((best, item) => item.distance < best.distance ? item : best, polygonInfo[0]);
+    // Keep the national landmass and nearby islands, while leaving remote overseas components out of the regional view.
+    selectedPolygons = polygonInfo.filter(item => item.distance <= 26);
+    if (!selectedPolygons.includes(nearest)) selectedPolygons.push(nearest);
+  }
+
+  let rawBounds;
+  if (selectedPolygons.length) {
+    rawBounds = {
+      minX:Math.min(...selectedPolygons.map(item=>item.bounds.minX)),
+      maxX:Math.max(...selectedPolygons.map(item=>item.bounds.maxX)),
+      minY:Math.min(...selectedPolygons.map(item=>item.bounds.minY)),
+      maxY:Math.max(...selectedPolygons.map(item=>item.bounds.maxY))
+    };
+  } else {
+    // At 1:50m scale some microstates have no separate polygon: show their regional position and capital marker.
+    rawBounds = {minX:lon-3.8,maxX:lon+3.8,minY:lat-2.8,maxY:lat+2.8};
+  }
+
+  const width = Math.max(0.25, rawBounds.maxX - rawBounds.minX);
+  const height = Math.max(0.25, rawBounds.maxY - rawBounds.minY);
+  const padX = Math.max(2.2, width * 0.30);
+  const padY = Math.max(1.8, height * 0.30);
+  const viewBounds = {
+    minX:rawBounds.minX-padX, maxX:rawBounds.maxX+padX,
+    minY:Math.max(-88,rawBounds.minY-padY), maxY:Math.min(88,rawBounds.maxY+padY)
+  };
+  const centerLon = (viewBounds.minX + viewBounds.maxX) / 2;
+  const centerLat = (viewBounds.minY + viewBounds.maxY) / 2;
+  const longitudeScale = Math.max(0.25, Math.cos(centerLat * Math.PI / 180));
+  const usableWidth = 132, usableHeight = 76;
+  const scale = Math.min(
+    usableWidth / Math.max(0.2,(viewBounds.maxX-viewBounds.minX)*longitudeScale),
+    usableHeight / Math.max(0.2,viewBounds.maxY-viewBounds.minY)
+  );
+  const project = point => [
+    72 + (unwrapLongitude(point[0],centerLon)-centerLon)*longitudeScale*scale,
+    44 - (Number(point[1])-centerLat)*scale
+  ];
+
+  const neighborPaths = [];
+  for (const feature of boundaryFeatures) {
+    if (feature.k === targetKey) continue;
+    for (const polygon of feature.c) {
+      const bounds = mapPolygonBounds(polygon, centerLon);
+      if (!bounds || !mapBoundsIntersect(bounds,viewBounds)) continue;
+      const path = mapPolygonPath(polygon,project);
+      if (path) neighborPaths.push('<path d="' + path + '" fill="#dfe8ed" stroke="#a9b8c3" stroke-width=".75" fill-rule="evenodd" vector-effect="non-scaling-stroke"/>');
+    }
+  }
+
+  const activePaths = [];
+  for (const item of selectedPolygons) {
+    const path = mapPolygonPath(item.polygon,project);
+    if (path) activePaths.push('<path d="' + path + '" fill="#d99a70" stroke="#8b4e34" stroke-width="1.35" fill-rule="evenodd" vector-effect="non-scaling-stroke"/>');
+  }
+
+  const capital = project([lon,lat]);
+  const marker = '<circle cx="' + capital[0].toFixed(1) + '" cy="' + capital[1].toFixed(1) + '" r="4.0" fill="#ffffff" stroke="#8b4e34" stroke-width="1.4"/>' +
+    '<circle cx="' + capital[0].toFixed(1) + '" cy="' + capital[1].toFixed(1) + '" r="1.7" fill="#8b4e34"/>';
+
+  const description = selectedPolygons.length
+    ? 'contorno dello Stato evidenziato; il cerchio indica la capitale'
+    : 'area regionale; il cerchio indica la capitale, il contorno non è disponibile a questa scala';
+  const svg = '<svg class="map" viewBox="0 0 144 88" role="img" aria-label="Mappa regionale di ' + esc(c.name) + ': ' + description + '">' +
+    '<title>' + esc(c.name) + ' — ' + description + '</title>' +
+    '<rect x="0" y="0" width="144" height="88" rx="7" fill="#edf4f7"/>' +
+    '<path d="M0 22H144 M0 66H144 M36 0V88 M108 0V88" stroke="#dce7ed" stroke-width=".55" stroke-dasharray="2 3" fill="none"/>' +
+    '<g stroke-linejoin="round" stroke-linecap="round">' + neighborPaths.join("") + activePaths.join("") + '</g>' +
+    marker +
+    '<rect x="4" y="4" width="36" height="10" rx="3" fill="#ffffff" fill-opacity=".85"/>' +
+    '<text x="7" y="11.2" font-size="5.3" font-family="system-ui,sans-serif" fill="#516879">AREA REGIONALE</text>' +
+    '</svg>';
+  regionalMapCache.set(cacheKey,svg);
+  return svg;
 }
 function flagHtml(c){return `<img class="flag" src="${esc(c.flag_url)}" alt="Bandiera ${esc(c.name)}" loading="lazy" onerror="this.outerHTML='<span class=&quot;flag-fallback&quot;>${esc(c.flag_emoji||'🏳️')}</span>'">`;}
 function rowHtml(c){
@@ -105,7 +237,7 @@ function render(){
  document.getElementById('sectionTitle').textContent=activeContinent?title:'Seleziona un continente';
  document.getElementById('tableTitle').textContent=activeContinent?`${title} · ${rows.length} Stati`:'Seleziona un continente';
  document.getElementById('subtitle').textContent=activeContinent?'Stati sovrani, osservatori ONU e Stati a riconoscimento limitato o de facto':'Cinque continenti · 205 Stati censiti';
- document.getElementById('rowHint').textContent=query?`Risultati per “${search.value}” · clicca le intestazioni per ordinare`:'Clicca un’intestazione per ordinare · clicca di nuovo per invertire';
+ document.getElementById('rowHint').textContent=query?`Risultati per “${search.value}” · Paese in terracotta, Paesi vicini in grigio, punto = capitale`:'Paese in terracotta · Paesi vicini in grigio · punto = capitale';
  if(!activeContinent){body.innerHTML='<tr><td class="empty" colspan="20">Seleziona uno dei cinque continenti qui sopra.</td></tr>';return;}
  if(!rows.length){body.innerHTML='<tr><td class="empty" colspan="20">Nessuno Stato corrisponde alla ricerca.</td></tr>';return;}
  body.innerHTML=rows.map(rowHtml).join('');

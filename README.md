@@ -12,7 +12,7 @@ Sito HTML statico e dataset CSV sui 205 Stati del perimetro adottato: 193 membri
 Sito HTML statico e dataset CSV sui 205 Stati del perimetro adottato: 193 membri ONU, Santa Sede e Stato di Palestina (osservatori ONU) e 10 Stati a riconoscimento limitato, de facto o in libera associazione (Kosovo, Taiwan, Sahara Occidentale/RASD, Isole Cook, Niue, Abcasia, Ossezia del Sud, Transnistria, Cipro del Nord, Somaliland).
 
 ## Contenuto
-- `index.html`: pagina autonoma con cinque selettori continentali (Africa, America, Asia, Europa, Oceania; attribuzione secondo la classificazione ONU M49, salvo Turchia e Cipro in Europa e Timor Est in Oceania), ricerca, tabella e mappa schematica della capitale.
+- `index.html`: pagina autonoma con cinque selettori continentali (Africa, America, Asia, Europa, Oceania; attribuzione secondo la classificazione ONU M49, salvo Turchia e Cipro in Europa e Timor Est in Oceania), ricerca, tabella e mini-mappe regionali con il contorno dello Stato evidenziato e la capitale marcata (confini Natural Earth Admin 0 Countries 1:50m, incorporati localmente).
 - `paesi_mondo.csv`: copia dei dati incorporati nel sito, scaricabile localmente dalla pagina.
 - Il sito non contiene pulsanti di aggiornamento fonti, interrogazioni online, richieste `fetch`, workflow o salvataggio di aggiornamenti nel browser. Il download CSV genera soltanto una copia dei dati statici già inclusi nella pagina.
 
@@ -36,6 +36,7 @@ Il dataset contiene 205 Stati e 36 colonne (inclusa “Status internazionale”,
 - Compagnie aeree: vettori di bandiera verificati sull’elenco Wikipedia “Flag carrier”; dove non esiste un vettore di bandiera è indicato, con l’eventuale principale vettore privato. Ferrovie: presenza della rete da CIA World Factbook (Transportation > Railways); in alcuni Paesi il settore è diviso tra gestore dell’infrastruttura e operatori passeggeri, distinzione indicata nel valore.
 
 ## Fonti principali
+- Confini delle mini-mappe: Natural Earth, Admin 0 Countries 1:50m, derivati dal repository pubblico https://github.com/nvkelso/natural-earth-vector. Le geometrie semplificate sono incorporate in `js/country-boundaries.js`; i dati Natural Earth sono di pubblico dominio.
 - CIA World Factbook, archivio statico non ufficiale: https://github.com/factbook/factbook.json.
 - ONU, World Population Prospects: https://population.un.org/wpp/.
 - IANA Time Zone Database: https://www.iana.org/time-zones.
